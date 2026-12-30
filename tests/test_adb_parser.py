@@ -1,0 +1,53 @@
+"""Tests for Android ADB XML parsing and shell command building."""
+
+from phone_control.actions import Action
+from phone_control.adb_bridge import (
+    ADBPhoneController,
+    SAMPLE_SETTINGS_XML,
+    escape_adb_text,
+    parse_uiautomator_xml,
+)
+
+
+def test_parse_sample_settings_xml() -> None:
+    elements = parse_uiautomator_xml(SAMPLE_SETTINGS_XML)
+    labels = {el.label: el for el in elements}
+    assert "Wi-Fi" in labels
+    assert labels["Wi-Fi"].role == "toggle"
+    assert labels["Wi-Fi"].value == "off"
+    assert labels["Wi-Fi"].center == (540, 380)
+
+    assert "Bluetooth" in labels
+    assert labels["Bluetooth"].value == "on"
+
+    assert "Cari setelan" in labels
+    assert labels["Cari setelan"].role == "input"
+
+
+def test_escape_adb_text() -> None:
+    assert escape_adb_text("halo apa kabar") == "halo%sapa%skabar"
+    assert escape_adb_text("a&b $HOME") == r"a\&b%s\$HOME"
+
+
+def test_build_adb_commands_dry_run() -> None:
+    elements = parse_uiautomator_xml(SAMPLE_SETTINGS_XML)
+    wifi = next(el for el in elements if el.label == "Wi-Fi")
+    search = next(el for el in elements if el.role == "input")
+    ctrl = ADBPhoneController(adb_path="adb", serial="emulator-5554")
+
+    tap_cmds = ctrl.execute_action(Action("TAP", wifi.index), elements, dry_run=True)
+    assert tap_cmds == ["adb -s emulator-5554 shell input tap 540 380"]
+
+    type_cmds = ctrl.execute_action(Action("TYPE", search.index, "mode pesawat"), elements, dry_run=True)
+    assert len(type_cmds) == 2
+    assert "input tap" in type_cmds[0]
+    assert "input text mode%spesawat" in type_cmds[1]
+
+    open_cmds = ctrl.build_adb_commands(Action("OPEN", "settings"), elements)
+    assert open_cmds[0][-3:] == ["-c", "android.intent.category.LAUNCHER", "1"]
+
+    scroll_cmds = ctrl.execute_action(Action("SCROLL", "down"), elements, dry_run=True)
+    assert "input swipe" in scroll_cmds[0]
+
+    back_cmds = ctrl.execute_action(Action("BACK"), elements, dry_run=True)
+    assert back_cmds == ["adb -s emulator-5554 shell input keyevent 4"]

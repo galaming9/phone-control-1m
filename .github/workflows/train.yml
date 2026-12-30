@@ -1,0 +1,93 @@
+name: Train 1M-Token Model
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_tokens:
+        description: "Training corpus token budget"
+        required: true
+        default: "1000000"
+      epochs:
+        description: "Number of training epochs"
+        required: true
+        default: "2"
+      batch_size:
+        description: "Batch size"
+        required: true
+        default: "16"
+      lr:
+        description: "Peak learning rate"
+        required: true
+        default: "0.003"
+      seed:
+        description: "Random seed"
+        required: true
+        default: "42"
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install CPU PyTorch and pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install pytest
+
+      - name: Run 1M-token training and evaluation
+        run: |
+          python scripts/run_experiment.py \
+            --target-tokens "${{ inputs.target_tokens }}" \
+            --epochs "${{ inputs.epochs }}" \
+            --batch-size "${{ inputs.batch_size }}" \
+            --lr "${{ inputs.lr }}" \
+            --seed "${{ inputs.seed }}" \
+            --device cpu
+
+      - name: Export and benchmark INT8 quantization
+        run: |
+          python scripts/export_quantized.py \
+            --checkpoint checkpoints/phone_control_1m.pt \
+            --data-dir data \
+            --out checkpoints/phone_control_1m_int8.pt \
+            --report artifacts/quantized_report.json
+
+      - name: Write job summary
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          exp = json.loads(Path("artifacts/experiment_report.json").read_text(encoding="utf-8"))
+          quant = json.loads(Path("artifacts/quantized_report.json").read_text(encoding="utf-8"))
+          summary = os.environ["GITHUB_STEP_SUMMARY"]
+          with open(summary, "a", encoding="utf-8") as f:
+              f.write("## PhoneControlGPT 1M Training Summary\n\n")
+              f.write(f"- **Parameters:** `{exp['evaluation']['param_counts']['total']:,}`\n")
+              f.write(f"- **Corpus train tokens:** `{exp['corpus']['train']['total_tokens']:,}`\n")
+              f.write(f"- **Tokens seen:** `{exp['training']['total_tokens_seen']:,}`\n")
+              f.write(f"- **Offline exact match:** `{exp['evaluation']['offline']['exact_match_pct']}%`\n")
+              f.write(f"- **Closed-loop 100 tasks:** `{exp['evaluation']['closed_loop']['success_rate_pct']}%` (`{exp['evaluation']['closed_loop']['solved']}/{exp['evaluation']['closed_loop']['tasks']}`)\n")
+              f.write(f"- **Mean latency:** `{exp['evaluation']['closed_loop']['mean_latency_ms']} ms/step`\n")
+              f.write(f"- **FP32 / INT8 size:** `{quant['fp32_mb']} MB` / `{quant['int8_mb']} MB` (`{quant['agreement_pct']}%` agreement)\n")
+          PY
+
+      - name: Upload checkpoints and reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-control-1m-artifacts
+          path: |
+            checkpoints/
+            artifacts/
+            data/tokenizer.json
+            data/corpus_stats.json
+          retention-days: 30
