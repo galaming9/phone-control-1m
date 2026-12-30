@@ -77,7 +77,7 @@ def evaluate_offline(
         if device.type == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-        gen_ids = model.generate(prompt, max_new_tokens=28, eos_id=tok.eos_id, temperature=0.0, use_cache=True)
+        gen_ids = model.generate(prompt, max_new_tokens=36, eos_id=tok.eos_id, temperature=0.0, use_cache=True)
         if device.type == "cuda":
             torch.cuda.synchronize()
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -178,7 +178,7 @@ def evaluate_closed_loop(
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t0 = time.perf_counter()
-            gen_ids = model.generate(prompt, max_new_tokens=28, eos_id=tok.eos_id, temperature=0.0, use_cache=True)
+            gen_ids = model.generate(prompt, max_new_tokens=36, eos_id=tok.eos_id, temperature=0.0, use_cache=True)
             if device.type == "cuda":
                 torch.cuda.synchronize()
             latencies_ms.append((time.perf_counter() - t0) * 1000.0)

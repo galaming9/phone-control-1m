@@ -46,7 +46,7 @@ def _bench_model(model: nn.Module, prompts: list[tuple[torch.Tensor, str]], tok)
 
     t0 = time.perf_counter()
     for prompt, _ in prompts:
-        gen = model.generate(prompt, max_new_tokens=28, eos_id=tok.eos_id, temperature=0.0, use_cache=True)
+        gen = model.generate(prompt, max_new_tokens=36, eos_id=tok.eos_id, temperature=0.0, use_cache=True)
         preds.append(tok.decode(gen[0].tolist(), skip_special_tokens=False))
     mean_ms = ((time.perf_counter() - t0) * 1000.0) / max(1, len(prompts))
     return preds, mean_ms

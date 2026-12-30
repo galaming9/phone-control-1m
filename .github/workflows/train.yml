@@ -10,7 +10,7 @@ on:
       epochs:
         description: "Number of training epochs"
         required: true
-        default: "8"
+        default: "16"
       batch_size:
         description: "Batch size"
         required: true
@@ -51,9 +51,9 @@ jobs:
             --batch-size "${{ inputs.batch_size }}" \
             --lr "${{ inputs.lr }}" \
             --loss-mode weighted \
-            --obs-loss-weight 0.15 \
-            --dropout 0.05 \
-            --weight-decay 0.05 \
+            --obs-loss-weight 0.10 \
+            --dropout 0.0 \
+            --weight-decay 0.03 \
             --seed "${{ inputs.seed }}" \
             --device cpu
 

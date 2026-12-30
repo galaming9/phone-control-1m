@@ -115,7 +115,7 @@ def evaluate_validation(
             gold_raw = val_ds.meta[idx]["action"]
             gold = parse_action(gold_raw)
             prompt = torch.tensor([ids[: act_pos + 1]], dtype=torch.long, device=device)
-            gen_ids = model.generate(prompt, max_new_tokens=24, eos_id=tok.eos_id, temperature=0.0, use_cache=True)
+            gen_ids = model.generate(prompt, max_new_tokens=36, eos_id=tok.eos_id, temperature=0.0, use_cache=True)
             pred_raw = tok.decode(gen_ids[0].tolist(), skip_special_tokens=False)
             pred = parse_action(pred_raw)
             if action_equal(pred, gold):
@@ -155,20 +155,20 @@ def train_model(
     *,
     data_dir: str | Path,
     out_dir: str | Path,
-    epochs: int = 8,
+    epochs: int = 16,
     batch_size: int = 32,
     lr: float = 3e-3,
     min_lr: float = 1e-4,
     warmup_ratio: float = 0.08,
-    weight_decay: float = 0.05,
+    weight_decay: float = 0.03,
     grad_clip: float = 1.0,
     loss_mode: str = "weighted",
-    obs_loss_weight: float = 0.15,
-    dropout: float = 0.05,
+    obs_loss_weight: float = 0.10,
+    dropout: float = 0.0,
     device_arg: str = "auto",
     amp_arg: str = "auto",
     num_threads: int = 4,
-    eval_every: int = 400,
+    eval_every: int = 800,
     max_steps: int = 0,
     seed: int = 42,
     max_gen_val: int = 200,

@@ -33,7 +33,7 @@ class PhoneControlAgent:
         return cls(model, tok, dev)
 
     @torch.no_grad()
-    def predict_action(self, obs_text: str, max_new_tokens: int = 28) -> tuple[Action | None, str, float]:
+    def predict_action(self, obs_text: str, max_new_tokens: int = 36) -> tuple[Action | None, str, float]:
         ids = self.tok.encode(obs_text, add_bos=True, add_eos=False)
         prompt = torch.tensor([ids], dtype=torch.long, device=self.device)
         if self.device.type == "cuda":

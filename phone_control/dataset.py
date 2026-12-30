@@ -15,7 +15,7 @@ from torch.utils.data import Dataset
 
 from .actions import format_action_tokens
 from .config import APP_NAMES, ModelConfig
-from .simulator import ALL_CONTACTS, ALL_SETTINGS, PLAYLISTS, PhoneSimulator, TaskSpec
+from .simulator import ALL_CONTACTS, ALL_SETTINGS, PLAYLISTS, SETTINGS_PAGE_0, PhoneSimulator, TaskSpec
 from .tokenizer import ByteBPETokenizer
 
 
@@ -380,6 +380,9 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
             desired = rng.choice([True, False])
             tmpls = TOGGLE_ON_TEMPLATES[split_key] if desired else TOGGLE_OFF_TEMPLATES[split_key]
             goal = rng.choice(tmpls).format(label=label.lower())
+            req_page = 0 if any(s == setting for s, _ in SETTINGS_PAGE_0) else 1
+            # Markov fix: only mark already_satisfied when the toggle is actually visible on screen.
+            already_visible = already and initial_app == "settings" and initial_scroll == req_page
             return TaskSpec(
                 app="settings",
                 kind="toggle_setting",
@@ -387,7 +390,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
                 params={"setting": setting, "value": desired},
                 initial_app=initial_app,
                 initial_scroll=initial_scroll,
-                already_satisfied=already,
+                already_satisfied=already_visible,
             )
         if choice < 0.86:
             sub = rng.choice(["vol_up", "vol_down", "silent"])
@@ -399,7 +402,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
                 params={"sub": sub, "value": True},
                 initial_app=initial_app,
                 initial_scroll=initial_scroll,
-                already_satisfied=(already and sub == "silent"),
+                already_satisfied=False,
             )
         sub = rng.choice(["bright_up", "bright_down"])
         goal = rng.choice(DISPLAY_TEMPLATES[sub][split_key])
@@ -527,6 +530,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
         )
 
     if app == "music":
+        already_visible = already and initial_app == "music"
         if rng.random() < 0.65:
             ctrl = rng.choice(list(MUSIC_CTRL_TEMPLATES.keys()))
             goal = rng.choice(MUSIC_CTRL_TEMPLATES[ctrl][split_key])
@@ -537,7 +541,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
                 params={"control": ctrl},
                 initial_app=initial_app,
                 initial_scroll=0,
-                already_satisfied=(already and ctrl in ("play", "pause", "shuffle", "repeat")),
+                already_satisfied=(already_visible and ctrl in ("play", "pause", "shuffle", "repeat")),
             )
         pl = rng.choice(PLAYLISTS)
         goal = rng.choice(PLAYLIST_TEMPLATES[split_key]).format(pl=pl)
@@ -548,7 +552,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
             params={"playlist": pl},
             initial_app=initial_app,
             initial_scroll=0,
-            already_satisfied=already,
+            already_satisfied=already_visible,
         )
 
     # contacts

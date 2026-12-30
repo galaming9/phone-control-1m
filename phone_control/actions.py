@@ -1,4 +1,4 @@
-"""Action DSL definitions, formatters, and strict parser."""
+"""Action DSL definitions, formatters (grounded micro-CoT & compact), and strict parser."""
 
 from __future__ import annotations
 
@@ -11,15 +11,18 @@ _KNOWN_APP_SET = set(APP_NAMES)
 _STOP_TOKENS = ("<EOS>", "<PAD>", "<BOS>", "<ACT>")
 _LEADING_TAG_RE = re.compile(r"^<([A-Z]+)>\s*(.*)$", re.DOTALL)
 _LEADING_WORD_RE = re.compile(r"^([A-Z]+)(?:\s+(.*))?$", re.DOTALL)
+_GROUNDED_TAP_RE = re.compile(r'^"([^"]+)"\s*=>\s*(\d+)$')
+_GROUNDED_TYPE_RE = re.compile(r'^"([^"]+)"\s*=>\s*(\d+)\s+(.+)$', re.DOTALL)
 
 
 @dataclass(frozen=True)
 class Action:
-    """Structured phone-control action."""
+    """Structured phone-control action with optional grounded UI label."""
 
     kind: str
     target: int | str | None = None
     text: str | None = None
+    label: str | None = None
 
     def __post_init__(self) -> None:
         kind = self.kind.upper()
@@ -28,8 +31,13 @@ class Action:
         object.__setattr__(self, "kind", kind)
 
 
-def format_action_tokens(action: Action) -> str:
-    """Format an action using special verb tokens for model supervision."""
+def format_action_tokens(action: Action, *, grounded: bool = True) -> str:
+    """Format an action using special verb tokens.
+
+    When `grounded=True` and `action.label` is set on TAP/TYPE, emits micro-CoT
+    label grounding (`<TAP> "Wi-Fi" => 4`) to turn shuffled pointer lookup into
+    a 1-hop verbatim induction copy. Pass `grounded=False` for compact `<HIST>`.
+    """
     k = action.kind
     tag = f"<{k}>"
     if k == "OPEN":
@@ -39,6 +47,8 @@ def format_action_tokens(action: Action) -> str:
     if k == "TAP":
         if not isinstance(action.target, int) or isinstance(action.target, bool) or action.target < 0:
             raise ValueError("TAP requires non-negative integer target index")
+        if grounded and action.label:
+            return f'{tag} "{action.label}" => {action.target}'
         return f"{tag} {action.target}"
     if k == "TYPE":
         if not isinstance(action.target, int) or isinstance(action.target, bool) or action.target < 0:
@@ -46,6 +56,8 @@ def format_action_tokens(action: Action) -> str:
         if action.text is None or not str(action.text).strip():
             raise ValueError("TYPE requires non-empty text")
         clean_text = " ".join(str(action.text).strip().split())
+        if grounded and action.label:
+            return f'{tag} "{action.label}" => {action.target} {clean_text}'
         return f"{tag} {action.target} {clean_text}"
     if k == "SCROLL":
         direction = str(action.target or "").strip().lower()
@@ -61,8 +73,12 @@ def format_action_human(action: Action) -> str:
     if k == "OPEN":
         return f"OPEN {action.target}"
     if k == "TAP":
+        if action.label:
+            return f'TAP {action.target} ("{action.label}")'
         return f"TAP {action.target}"
     if k == "TYPE":
+        if action.label:
+            return f'TYPE {action.target} ("{action.label}") {action.text}'
         return f"TYPE {action.target} {action.text}"
     if k == "SCROLL":
         return f"SCROLL {action.target}"
@@ -70,7 +86,7 @@ def format_action_human(action: Action) -> str:
 
 
 def parse_action(raw: str, *, allow_unknown_app: bool = True) -> Action | None:
-    """Parse either `<TAP> 2` or `TAP 2` into a validated Action, or None if invalid."""
+    """Parse grounded (`<TAP> "Wi-Fi" => 4`) or compact (`<TAP> 4` / `TAP 4`) actions."""
     if not raw or not isinstance(raw, str):
         return None
     s = raw.strip()
@@ -118,12 +134,21 @@ def parse_action(raw: str, *, allow_unknown_app: bool = True) -> Action | None:
         return Action(kind="SCROLL", target=direction)
 
     if verb == "TAP":
+        mg = _GROUNDED_TAP_RE.match(rest)
+        if mg:
+            return Action(kind="TAP", target=int(mg.group(2)), label=mg.group(1))
         parts = rest.split()
         if len(parts) != 1 or not parts[0].isdigit():
             return None
         return Action(kind="TAP", target=int(parts[0]))
 
     if verb == "TYPE":
+        mg = _GROUNDED_TYPE_RE.match(rest)
+        if mg:
+            text = " ".join(mg.group(3).strip().split())
+            if not text:
+                return None
+            return Action(kind="TYPE", target=int(mg.group(2)), text=text, label=mg.group(1))
         parts = rest.split(None, 1)
         if len(parts) != 2 or not parts[0].isdigit():
             return None
@@ -136,7 +161,7 @@ def parse_action(raw: str, *, allow_unknown_app: bool = True) -> Action | None:
 
 
 def action_equal(a: Action | None, b: Action | None) -> bool:
-    """Compare two actions with normalized text whitespace."""
+    """Strict comparison on (kind, exact target index/name, normalized text)."""
     if a is None or b is None:
         return False
     if a.kind != b.kind or a.target != b.target:

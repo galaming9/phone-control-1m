@@ -51,3 +51,25 @@ def test_build_adb_commands_dry_run() -> None:
 
     back_cmds = ctrl.execute_action(Action("BACK"), elements, dry_run=True)
     assert back_cmds == ["adb -s emulator-5554 shell input keyevent 4"]
+
+
+def test_parse_grounded_and_compact_actions() -> None:
+    from phone_control.actions import action_equal, format_action_tokens, parse_action
+
+    a_tap_g = parse_action('<TAP> "Wi-Fi" => 4<EOS>')
+    a_tap_c = parse_action("<TAP> 4")
+    a_tap_h = parse_action('TAP "Wi-Fi" => 4')
+    assert a_tap_g == Action("TAP", 4, label="Wi-Fi")
+    assert a_tap_c == Action("TAP", 4)
+    assert a_tap_h == Action("TAP", 4, label="Wi-Fi")
+    assert action_equal(a_tap_g, a_tap_c)
+    assert format_action_tokens(a_tap_g, grounded=True) == '<TAP> "Wi-Fi" => 4'
+    assert format_action_tokens(a_tap_g, grounded=False) == "<TAP> 4"
+
+    a_type_g = parse_action('<TYPE> "Ketik pesan" => 1 halo apa kabar<EOS>')
+    a_type_c = parse_action("TYPE 1 halo apa kabar")
+    assert a_type_g == Action("TYPE", 1, "halo apa kabar", label="Ketik pesan")
+    assert action_equal(a_type_g, a_type_c)
+    assert not action_equal(a_type_g, parse_action('<TYPE> "Ketik pesan" => 2 halo apa kabar'))
+    assert format_action_tokens(a_type_g, grounded=True) == '<TYPE> "Ketik pesan" => 1 halo apa kabar'
+    assert format_action_tokens(a_type_g, grounded=False) == "<TYPE> 1 halo apa kabar"

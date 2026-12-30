@@ -30,10 +30,10 @@ class UIElement:
 
     def format_line(self) -> str:
         if self.role == "input":
-            val_part = f' "{self.value}"' if self.value else ' ""'
+            val_part = f' ("{self.value}")' if self.value else ' ("")'
         else:
-            val_part = f" {self.value}" if self.value else ""
-        return f'{self.role} "{self.label}"{val_part} => {self.index}'
+            val_part = f" ({self.value})" if self.value else ""
+        return f'{self.role} "{self.label}" => {self.index}{val_part}'
 
 
 @dataclass
@@ -424,7 +424,7 @@ class PhoneSimulator:
         hist = self.history if history is None else history
         hist_slice = hist[-4:]
         if hist_slice:
-            hist_str = " <SEP> ".join(format_action_tokens(a) for a in hist_slice)
+            hist_str = " <SEP> ".join(format_action_tokens(a, grounded=False) for a in hist_slice)
         else:
             hist_str = "none"
 
@@ -887,11 +887,19 @@ class PhoneSimulator:
         k = task.kind
         p = task.params
 
-        def _idx(eid: str) -> int | None:
+        def _el(eid: str) -> UIElement | None:
             for el in elements:
                 if el.element_id == eid:
-                    return el.index
+                    return el
             return None
+
+        def _tap(eid: str) -> Action:
+            el = _el(eid)
+            return Action("TAP", el.index, label=el.label) if el is not None else Action("BACK")
+
+        def _type(eid: str, text: str) -> Action:
+            el = _el(eid)
+            return Action("TYPE", el.index, text, label=el.label) if el is not None else Action("BACK")
 
         if k == "open_app":
             return Action("OPEN", target=p["target_app"])
@@ -900,12 +908,10 @@ class PhoneSimulator:
             if self.current_app != "settings":
                 return Action("OPEN", target="settings")
             if self.screen != "main":
-                i_back = _idx("nav:back")
-                return Action("TAP", i_back) if i_back is not None else Action("BACK")
+                return _tap("nav:back")
             setting = p["setting"]
-            idx = _idx(f"toggle:{setting}")
-            if idx is not None:
-                return Action("TAP", idx)
+            if _el(f"toggle:{setting}") is not None:
+                return _tap(f"toggle:{setting}")
             need_page = 0 if any(s == setting for s, _ in SETTINGS_PAGE_0) else 1
             return Action("SCROLL", "down" if self.scroll_page < need_page else "up")
 
@@ -913,29 +919,25 @@ class PhoneSimulator:
             if self.current_app != "settings":
                 return Action("OPEN", target="settings")
             if self.screen == "main":
-                idx = _idx("nav:sound")
-                if idx is not None:
-                    return Action("TAP", idx)
+                if _el("nav:sound") is not None:
+                    return _tap("nav:sound")
                 return Action("SCROLL", "up")
             if self.screen != "sound":
                 return Action("BACK")
             target_eid = {"vol_up": "act:vol_up", "vol_down": "act:vol_down", "silent": "toggle:silent"}[p["sub"]]
-            idx = _idx(target_eid)
-            return Action("TAP", idx) if idx is not None else Action("BACK")
+            return _tap(target_eid)
 
         if k == "adjust_display":
             if self.current_app != "settings":
                 return Action("OPEN", target="settings")
             if self.screen == "main":
-                idx = _idx("nav:display")
-                if idx is not None:
-                    return Action("TAP", idx)
+                if _el("nav:display") is not None:
+                    return _tap("nav:display")
                 return Action("SCROLL", "up")
             if self.screen != "display":
                 return Action("BACK")
             target_eid = {"bright_up": "act:bright_up", "bright_down": "act:bright_down"}[p["sub"]]
-            idx = _idx(target_eid)
-            return Action("TAP", idx) if idx is not None else Action("BACK")
+            return _tap(target_eid)
 
         if k == "send_message":
             contact = p["contact"]
@@ -943,18 +945,15 @@ class PhoneSimulator:
             if self.current_app != "whatsapp":
                 return Action("OPEN", target="whatsapp")
             if self.screen == "main":
-                idx = _idx(f"chat:{contact}")
-                if idx is not None:
-                    return Action("TAP", idx)
+                if _el(f"chat:{contact}") is not None:
+                    return _tap(f"chat:{contact}")
                 need_page = 0 if contact in CONTACTS_PAGE_0 else 1
                 return Action("SCROLL", "down" if self.scroll_page < need_page else "up")
             if self.wa_contact != contact:
-                i_back = _idx("nav:back")
-                return Action("TAP", i_back) if i_back is not None else Action("BACK")
+                return _tap("nav:back")
             if self.wa_draft.strip() != msg:
-                idx = _idx("input:wa_msg")
-                return Action("TYPE", idx, msg)
-            return Action("TAP", _idx("act:wa_send"))
+                return _type("input:wa_msg", msg)
+            return _tap("act:wa_send")
 
         if k == "set_alarm":
             tm = p["time"].strip()
@@ -962,34 +961,34 @@ class PhoneSimulator:
             if self.current_app != "clock":
                 return Action("OPEN", target="clock")
             if self.screen == "main":
-                return Action("TAP", _idx("nav:add_alarm"))
+                return _tap("nav:add_alarm")
             if self.screen != "add_alarm":
                 return Action("BACK")
             if self.alarm_time_draft.strip() != tm:
-                return Action("TYPE", _idx("input:alarm_time"), tm)
+                return _type("input:alarm_time", tm)
             if self.alarm_label_draft.strip() != lb:
-                return Action("TYPE", _idx("input:alarm_label"), lb)
-            return Action("TAP", _idx("act:alarm_save"))
+                return _type("input:alarm_label", lb)
+            return _tap("act:alarm_save")
 
         if k == "start_timer":
             mins = str(p["minutes"]).strip()
             if self.current_app != "clock":
                 return Action("OPEN", target="clock")
             if self.screen == "main":
-                return Action("TAP", _idx("nav:timer"))
+                return _tap("nav:timer")
             if self.screen != "timer":
                 return Action("BACK")
             if self.timer_draft.strip() != mins:
-                return Action("TYPE", _idx("input:timer_min"), mins)
-            return Action("TAP", _idx("act:timer_start"))
+                return _type("input:timer_min", mins)
+            return _tap("act:timer_start")
 
         if k == "calculate":
             expr = " ".join(p["expr"].strip().split())
             if self.current_app != "calculator":
                 return Action("OPEN", target="calculator")
             if self.calc_draft.strip() != expr:
-                return Action("TYPE", _idx("input:calc_expr"), expr)
-            return Action("TAP", _idx("act:calc_eq"))
+                return _type("input:calc_expr", expr)
+            return _tap("act:calc_eq")
 
         if k == "create_note":
             title = " ".join(p["title"].strip().split())
@@ -997,12 +996,12 @@ class PhoneSimulator:
             if self.current_app != "notes":
                 return Action("OPEN", target="notes")
             if self.screen == "main":
-                return Action("TAP", _idx("nav:new_note"))
+                return _tap("nav:new_note")
             if self.note_title_draft.strip() != title:
-                return Action("TYPE", _idx("input:note_title"), title)
+                return _type("input:note_title", title)
             if self.note_body_draft.strip() != body:
-                return Action("TYPE", _idx("input:note_body"), body)
-            return Action("TAP", _idx("act:note_save"))
+                return _type("input:note_body", body)
+            return _tap("act:note_save")
 
         if k == "search_play_youtube":
             q = " ".join(p["query"].strip().split())
@@ -1010,18 +1009,17 @@ class PhoneSimulator:
                 return Action("OPEN", target="youtube")
             if self.screen == "main":
                 if self.yt_draft.strip() != q:
-                    return Action("TYPE", _idx("input:yt_search"), q)
-                return Action("TAP", _idx("act:yt_go"))
+                    return _type("input:yt_search", q)
+                return _tap("act:yt_go")
             if self.screen == "results":
-                idx = _idx(f"yt:play:{q}")
-                if idx is not None:
-                    return Action("TAP", idx)
-                return Action("TAP", _idx("nav:back"))
+                if _el(f"yt:play:{q}") is not None:
+                    return _tap(f"yt:play:{q}")
+                return _tap("nav:back")
             if self.screen == "player":
                 if q.lower() not in self.yt_playing.lower():
-                    return Action("TAP", _idx("nav:back"))
+                    return _tap("nav:back")
                 if p.get("like", False) and not self.yt_liked:
-                    return Action("TAP", _idx("toggle:yt_like"))
+                    return _tap("toggle:yt_like")
             return Action("DONE")
 
         if k == "open_url":
@@ -1029,8 +1027,8 @@ class PhoneSimulator:
             if self.current_app != "browser":
                 return Action("OPEN", target="browser")
             if self.browser_draft.strip() != target:
-                return Action("TYPE", _idx("input:url"), target)
-            return Action("TAP", _idx("act:url_go"))
+                return _type("input:url", target)
+            return _tap("act:url_go")
 
         if k == "music_control":
             if self.current_app != "music":
@@ -1044,12 +1042,12 @@ class PhoneSimulator:
                 "shuffle": "toggle:music_shuffle",
                 "repeat": "toggle:music_repeat",
             }
-            return Action("TAP", _idx(eid_map[ctrl]))
+            return _tap(eid_map[ctrl])
 
         if k == "play_playlist":
             if self.current_app != "music":
                 return Action("OPEN", target="music")
-            return Action("TAP", _idx(f"pl:{p['playlist']}"))
+            return _tap(f"pl:{p['playlist']}")
 
         if k == "add_contact":
             name = " ".join(p["name"].strip().split())
@@ -1057,28 +1055,26 @@ class PhoneSimulator:
             if self.current_app != "contacts":
                 return Action("OPEN", target="contacts")
             if self.screen == "main":
-                return Action("TAP", _idx("nav:add_contact"))
+                return _tap("nav:add_contact")
             if self.screen != "add":
                 return Action("BACK")
             if self.contact_name_draft.strip() != name:
-                return Action("TYPE", _idx("input:contact_name"), name)
+                return _type("input:contact_name", name)
             if self.contact_phone_draft.strip() != phone:
-                return Action("TYPE", _idx("input:contact_phone"), phone)
-            return Action("TAP", _idx("act:contact_save"))
+                return _type("input:contact_phone", phone)
+            return _tap("act:contact_save")
 
         if k == "call_contact":
             contact = p["contact"]
             if self.current_app != "contacts":
                 return Action("OPEN", target="contacts")
             if self.screen == "main":
-                idx = _idx(f"contact:{contact}")
-                if idx is not None:
-                    return Action("TAP", idx)
+                if _el(f"contact:{contact}") is not None:
+                    return _tap(f"contact:{contact}")
                 need_page = 0 if contact in self.contacts[:5] else 1
                 return Action("SCROLL", "down" if self.scroll_page < need_page else "up")
             if self.contact_detail != contact:
-                i_back = _idx("nav:back")
-                return Action("TAP", i_back) if i_back is not None else Action("BACK")
-            return Action("TAP", _idx("act:contact_call"))
+                return _tap("nav:back")
+            return _tap("act:contact_call")
 
         return Action("DONE")

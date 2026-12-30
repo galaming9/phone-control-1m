@@ -177,7 +177,7 @@ def format_adb_observation(goal: str, app: str, elements: list[UIElement], histo
     from .actions import format_action_tokens
 
     hist_slice = history[-4:]
-    hist_str = " <SEP> ".join(format_action_tokens(a) for a in hist_slice) if hist_slice else "none"
+    hist_str = " <SEP> ".join(format_action_tokens(a, grounded=False) for a in hist_slice) if hist_slice else "none"
     ui_lines = "\n".join(el.format_line() for el in elements)
     return (
         f"<GOAL> {goal}\n"
