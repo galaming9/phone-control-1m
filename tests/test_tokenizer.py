@@ -37,3 +37,14 @@ def test_vocab_size_and_special_tokens_preserved(tmp_path) -> None:
     for s in samples:
         assert loaded.encode(s) == tok.encode(s)
         assert loaded.decode(loaded.encode(s)) == s
+
+    # Digit-safe check: every digit 0..9 encodes to its single raw-byte token and never merges
+    for d in "0123456789":
+        assert loaded.encode(d) == [loaded.byte_offset + ord(d)]
+    expr_ids = loaded.encode("96-4")
+    assert expr_ids == [
+        loaded.byte_offset + ord("9"),
+        loaded.byte_offset + ord("6"),
+        loaded.encode("-")[0],
+        loaded.byte_offset + ord("4"),
+    ]

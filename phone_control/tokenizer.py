@@ -10,7 +10,7 @@ from typing import Iterable
 
 from .config import SPECIAL_TOKENS
 
-_PRETOKEN_RE = re.compile(r"\r?\n| ?[A-Za-z0-9_]+| ?[^\sA-Za-z0-9_]+|\s+")
+_PRETOKEN_RE = re.compile(r"\r?\n|[0-9]| ?[A-Za-z_]+| ?[^\sA-Za-z0-9_]+|\s+")
 
 
 def _build_special_regex(special_tokens: list[str]) -> re.Pattern[str]:
@@ -110,6 +110,8 @@ class ByteBPETokenizer:
                 if not segment or segment in self.special_to_id:
                     continue
                 for chunk in _PRETOKEN_RE.findall(segment):
+                    if len(chunk) == 1 and "0" <= chunk <= "9":
+                        continue
                     raw = chunk.encode("utf-8")
                     if raw:
                         word_freqs[tuple(offset + b for b in raw)] += 1

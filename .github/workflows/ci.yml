@@ -25,4 +25,4 @@ jobs:
           pip install pytest
 
       - name: Run unit and end-to-end tests
-        run: pytest -v
+        run: python -m pytest -v

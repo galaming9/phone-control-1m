@@ -105,7 +105,7 @@ def main() -> None:
             ids, act_pos = ds.samples[idx]
             prompts.append((torch.tensor([ids[: act_pos + 1]], dtype=torch.long), ds.meta[idx]["action"]))
     else:
-        sample_obs = '<GOAL> nyalakan wifi\n<APP> home\n<HIST> none\n<UI>\n[0] btn "Settings"\n<ACT>'
+        sample_obs = '<GOAL> nyalakan wifi\n<APP> home\n<HIST> none\n<UI>\nbtn "Settings" => 0\n<ACT>'
         p = torch.tensor([tok.encode(sample_obs, add_bos=True)], dtype=torch.long)
         prompts = [(p, "<OPEN> settings")]
 

@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from .actions import action_equal, parse_action
@@ -84,7 +85,7 @@ def evaluate_validation(
         val_ds,
         batch_size=batch_size,
         shuffle=False,
-        collate_fn=lambda b: collate_action_batch(b, pad_id=tok.pad_id, loss_mode=loss_mode, max_seq_len=max_seq_len),
+        collate_fn=lambda b: collate_action_batch(b, pad_id=tok.pad_id, loss_mode="action_only", max_seq_len=max_seq_len),
     )
 
     total_loss_sum = 0.0
@@ -154,18 +155,20 @@ def train_model(
     *,
     data_dir: str | Path,
     out_dir: str | Path,
-    epochs: int = 1,
-    batch_size: int = 16,
+    epochs: int = 8,
+    batch_size: int = 32,
     lr: float = 3e-3,
     min_lr: float = 1e-4,
     warmup_ratio: float = 0.08,
-    weight_decay: float = 0.01,
+    weight_decay: float = 0.05,
     grad_clip: float = 1.0,
-    loss_mode: str = "action_only",
+    loss_mode: str = "weighted",
+    obs_loss_weight: float = 0.15,
+    dropout: float = 0.05,
     device_arg: str = "auto",
     amp_arg: str = "auto",
     num_threads: int = 4,
-    eval_every: int = 100,
+    eval_every: int = 400,
     max_steps: int = 0,
     seed: int = 42,
     max_gen_val: int = 200,
@@ -188,7 +191,7 @@ def train_model(
     out_path.mkdir(parents=True, exist_ok=True)
 
     tok = ByteBPETokenizer.load(data_path / "tokenizer.json")
-    model_cfg = default_model_config_for_tokenizer(tok)
+    model_cfg = default_model_config_for_tokenizer(tok, dropout=dropout)
     model = PhoneControlGPT(model_cfg).to(device)
     param_counts = model.count_parameters()
 
@@ -197,13 +200,18 @@ def train_model(
     if len(train_ds) == 0:
         raise ValueError(f"Empty training dataset at {data_path / 'train.jsonl'}")
 
+    use_weighted = loss_mode == "weighted"
     train_loader = DataLoader(
         train_ds,
         batch_size=batch_size,
         shuffle=True,
         drop_last=False,
         collate_fn=lambda b: collate_action_batch(
-            b, pad_id=tok.pad_id, loss_mode=loss_mode, max_seq_len=model_cfg.max_seq_len
+            b,
+            pad_id=tok.pad_id,
+            loss_mode=loss_mode,
+            max_seq_len=model_cfg.max_seq_len,
+            return_obs_targets=use_weighted,
         ),
     )
 
@@ -225,6 +233,8 @@ def train_model(
         "weight_decay": weight_decay,
         "grad_clip": grad_clip,
         "loss_mode": loss_mode,
+        "obs_loss_weight": obs_loss_weight,
+        "dropout": dropout,
         "device": str(device),
         "amp_dtype": str(amp_dtype) if amp_dtype is not None else "none",
         "num_threads": num_threads,
@@ -234,9 +244,10 @@ def train_model(
     }
 
     print(
-        f"[train] device={device} amp={train_cfg_dict['amp_dtype']} "
-        f"params={param_counts['total']:,} train_samples={len(train_ds):,} "
-        f"val_samples={len(val_ds):,} total_steps={total_steps} lr={lr}"
+        f"[train] device={device} amp={train_cfg_dict['amp_dtype']} loss={loss_mode} "
+        f"(obs_w={obs_loss_weight}) dropout={dropout} params={param_counts['total']:,} "
+        f"train_samples={len(train_ds):,} val_samples={len(val_ds):,} "
+        f"total_steps={total_steps} lr={lr} wd={weight_decay}"
     )
 
     ckpt_path = out_path / "phone_control_1m.pt"
@@ -253,22 +264,37 @@ def train_model(
 
     model.train()
     for epoch in range(1, epochs + 1):
-        for x, y in train_loader:
+        for batch_tensors in train_loader:
             if global_step >= total_steps:
                 break
             cur_lr = _compute_lr(global_step, total_steps, warmup_steps, lr, min_lr)
             for pg in optimizer.param_groups:
                 pg["lr"] = cur_lr
 
-            non_pad_n = int((x != tok.pad_id).sum().item())
-            act_n = int((y != -100).sum().item())
-            x = x.to(device)
-            y = y.to(device)
-
-            optimizer.zero_grad(set_to_none=True)
-            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
-                _, loss, _ = model(x, targets=y)
-            assert loss is not None
+            if use_weighted:
+                x, y_act, y_obs = batch_tensors
+                non_pad_n = int((x != tok.pad_id).sum().item())
+                act_n = int((y_act != -100).sum().item())
+                x = x.to(device)
+                y_act = y_act.to(device)
+                y_obs = y_obs.to(device)
+                optimizer.zero_grad(set_to_none=True)
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
+                    logits, _, _ = model(x)
+                    vsize = logits.shape[-1]
+                    act_loss = F.cross_entropy(logits.reshape(-1, vsize), y_act.reshape(-1), ignore_index=-100)
+                    obs_loss = F.cross_entropy(logits.reshape(-1, vsize), y_obs.reshape(-1), ignore_index=-100)
+                    loss = act_loss + obs_loss_weight * obs_loss
+            else:
+                x, y = batch_tensors
+                non_pad_n = int((x != tok.pad_id).sum().item())
+                act_n = int((y != -100).sum().item())
+                x = x.to(device)
+                y = y.to(device)
+                optimizer.zero_grad(set_to_none=True)
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
+                    _, loss, _ = model(x, targets=y)
+                assert loss is not None
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
@@ -377,7 +403,9 @@ def main() -> None:
     parser.add_argument("--warmup-ratio", type=float, default=defaults.warmup_ratio)
     parser.add_argument("--weight-decay", type=float, default=defaults.weight_decay)
     parser.add_argument("--grad-clip", type=float, default=defaults.grad_clip)
-    parser.add_argument("--loss-mode", choices=("action_only", "full"), default=defaults.loss_mode)
+    parser.add_argument("--loss-mode", choices=("weighted", "action_only", "full"), default=defaults.loss_mode)
+    parser.add_argument("--obs-loss-weight", type=float, default=defaults.obs_loss_weight)
+    parser.add_argument("--dropout", type=float, default=defaults.dropout)
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--amp", choices=("auto", "bf16", "fp16", "none"), default="auto")
     parser.add_argument("--num-threads", type=int, default=defaults.num_threads)
@@ -398,6 +426,8 @@ def main() -> None:
         weight_decay=args.weight_decay,
         grad_clip=args.grad_clip,
         loss_mode=args.loss_mode,
+        obs_loss_weight=args.obs_loss_weight,
+        dropout=args.dropout,
         device_arg=args.device,
         amp_arg=args.amp,
         num_threads=args.num_threads,

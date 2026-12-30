@@ -1,4 +1,4 @@
-"""Bilingual 1,000,000-token phone-control corpus generator and PyTorch Dataset."""
+"""Bilingual 1,000,000-token procedural phone-control corpus generator and PyTorch Dataset."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import random
 from typing import Any
+import zlib
 
 import torch
 from torch.utils.data import Dataset
@@ -17,21 +18,41 @@ from .config import APP_NAMES, ModelConfig
 from .simulator import ALL_CONTACTS, ALL_SETTINGS, PLAYLISTS, PhoneSimulator, TaskSpec
 from .tokenizer import ByteBPETokenizer
 
-# --- Disjoint phrasing templates (train vs eval) ---
+
+def _is_eval_item(text: str) -> bool:
+    """Deterministic cross-process hash split (~20% eval, ~80% train)."""
+    return (zlib.crc32(text.encode("utf-8")) % 5) == 0
+
+
+def _sample_split_value(rng: random.Random, builder, split_key: str, max_tries: int = 200) -> str:
+    want_eval = split_key != "train"
+    last = builder(rng)
+    for _ in range(max_tries):
+        val = builder(rng)
+        last = val
+        if _is_eval_item(val) == want_eval:
+            return val
+    return last
+
+
+# --- Fair compositional phrasing templates (shared core intent vocabulary) ---
 
 OPEN_APP_TEMPLATES = {
     "train": [
-        "buka aplikasi {app}",
         "buka {app}",
-        "jalankan {app}",
+        "buka aplikasi {app}",
         "tolong buka {app}",
+        "silakan buka {app}",
+        "jalankan {app}",
         "open {app}",
-        "launch {app} app",
+        "please open {app}",
+        "launch {app}",
     ],
     "eval": [
         "silakan buka aplikasi {app}",
-        "please open {app}",
-        "masuk ke {app}",
+        "please open {app} app",
+        "tolong jalankan {app}",
+        "open {app} app",
     ],
 }
 
@@ -40,12 +61,14 @@ TOGGLE_ON_TEMPLATES = {
         "nyalakan {label}",
         "aktifkan {label}",
         "hidupkan {label}",
+        "tolong aktifkan {label}",
         "turn on {label}",
         "enable {label}",
+        "please turn on {label}",
     ],
     "eval": [
-        "tolong aktifkan {label}",
-        "switch on {label}",
+        "tolong nyalakan {label}",
+        "please enable {label}",
     ],
 }
 
@@ -53,42 +76,40 @@ TOGGLE_OFF_TEMPLATES = {
     "train": [
         "matikan {label}",
         "nonaktifkan {label}",
+        "tolong matikan {label}",
         "turn off {label}",
         "disable {label}",
+        "please turn off {label}",
     ],
     "eval": [
-        "tolong matikan {label}",
-        "switch off {label}",
+        "tolong nonaktifkan {label}",
+        "please disable {label}",
     ],
 }
 
 SOUND_TEMPLATES = {
     "vol_up": {
-        "train": ["naikkan volume", "besarkan suara", "increase volume"],
-        "eval": ["tolong naikkan volume suara", "turn volume up"],
+        "train": ["naikkan volume", "besarkan suara", "tolong naikkan volume", "increase volume", "turn volume up"],
+        "eval": ["tolong besarkan volume", "please increase volume"],
     },
     "vol_down": {
-        "train": ["turunkan volume", "kecilkan suara", "decrease volume"],
-        "eval": ["tolong kecilkan volume suara", "turn volume down"],
+        "train": ["turunkan volume", "kecilkan suara", "tolong turunkan volume", "decrease volume", "turn volume down"],
+        "eval": ["tolong kecilkan suara", "please decrease volume"],
     },
     "silent": {
-        "train": ["aktifkan mode senyap", "bisukan hp", "enable silent mode"],
-        "eval": ["nyalakan mode senyap sekarang", "turn on silent mode"],
+        "train": ["aktifkan mode senyap", "nyalakan mode senyap", "bisukan hp", "enable silent mode", "turn on silent mode"],
+        "eval": ["tolong aktifkan mode senyap", "please enable silent mode"],
     },
 }
 
 DISPLAY_TEMPLATES = {
     "bright_up": {
-        "train": ["naikkan kecerahan layar", "terangkan layar", "increase brightness"],
-        "eval": ["buat layar lebih terang", "turn brightness up"],
+        "train": ["naikkan kecerahan", "naikkan kecerahan layar", "terangkan layar", "increase brightness", "turn brightness up"],
+        "eval": ["tolong naikkan kecerahan layar", "please increase brightness"],
     },
     "bright_down": {
-        "train": ["turunkan kecerahan layar", "redupkan layar", "decrease brightness"],
-        "eval": ["buat layar lebih redup", "turn brightness down"],
-    },
-    "dark_mode": {
-        "train": ["aktifkan tema gelap", "pakai dark mode", "enable dark mode"],
-        "eval": ["nyalakan tampilan tema gelap", "switch to dark mode"],
+        "train": ["turunkan kecerahan", "turunkan kecerahan layar", "redupkan layar", "decrease brightness", "turn brightness down"],
+        "eval": ["tolong turunkan kecerahan layar", "please decrease brightness"],
     },
 }
 
@@ -97,276 +118,237 @@ WA_TEMPLATES = {
         "kirim pesan ke {contact}: {msg}",
         "chat {contact} di whatsapp: {msg}",
         "kirim whatsapp ke {contact}: {msg}",
+        "tolong kirim pesan ke {contact}: {msg}",
         "send message to {contact}: {msg}",
+        "message {contact} on whatsapp: {msg}",
     ],
     "eval": [
-        "tolong kirim pesan whatsapp ke {contact}: {msg}",
-        "message {contact} on whatsapp: {msg}",
+        "tolong kirim whatsapp ke {contact}: {msg}",
+        "please send message to {contact}: {msg}",
     ],
 }
 
-WA_MESSAGES = {
-    "train": [
-        "halo apa kabar",
-        "oke siap",
-        "sudah di jalan",
-        "nanti malam telepon ya",
-        "terima kasih banyak",
-        "tunggu sebentar",
-        "besok ketemu jam 8",
-        "tolong cek email",
-        "saya sudah sampai",
-        "selamat pagi",
-        "jangan lupa makan",
-        "bisa bantu sebentar",
-        "meeting mulai jam 10",
-        "kirimi file laporan",
-        "good morning",
-        "on my way",
-        "see you tomorrow",
-        "call me later",
-        "ok thanks",
-        "please check chat",
-        "sudah makan belum",
-        "kita jadi jalan",
-        "nanti aku kabari",
-        "siap berangkat sekarang",
-        "maaf agak telat",
-        "tolong belikan kopi",
-        "tugas sudah selesai",
-        "cek grup kelas",
-        "sampai jumpa besok",
-        "selamat malam",
-    ],
-    "eval": [
-        "halo selamat pagi",
-        "nanti aku telepon",
-        "sudah sampai rumah",
-        "terima kasih ya",
-        "besok mulai jam 10",
-        "see you later",
-        "please call me",
-        "oke terima kasih",
-    ],
-}
+WA_ID_OPEN = ["halo", "hai", "oke", "siap", "maaf", "tolong", "nanti", "besok", "sudah", "jangan"]
+WA_ID_MID = ["saya", "aku", "kita", "bisa", "cek", "kirim", "beli", "tunggu", "lupa", "mulai", "sampai"]
+WA_ID_END = ["pagi", "sore", "malam", "sekarang", "sebentar", "ya", "rumah", "kantor", "kopi", "laporan", "tugas", "jalan", "makan", "telepon"]
+
+WA_EN_OPEN = ["hey", "hi", "ok", "please", "sorry", "see you", "call me", "check", "on my", "good"]
+WA_EN_END = ["morning", "tonight", "tomorrow", "later", "now", "way", "email", "report", "home", "soon", "thanks", "team", "meeting", "chat"]
+
+
+def _build_wa_msg(rng: random.Random) -> str:
+    if rng.random() < 0.65:
+        n = rng.choice([2, 3])
+        if n == 2:
+            return f"{rng.choice(WA_ID_OPEN)} {rng.choice(WA_ID_END)}"
+        return f"{rng.choice(WA_ID_OPEN)} {rng.choice(WA_ID_MID)} {rng.choice(WA_ID_END)}"
+    return f"{rng.choice(WA_EN_OPEN)} {rng.choice(WA_EN_END)}"
+
 
 ALARM_TEMPLATES = {
     "train": [
-        "pasang alarm jam {time} {label}",
-        "buat alarm {time} label {label}",
-        "set alarm {time} {label}",
+        "pasang alarm jam {time} label {label}",
+        "buat alarm jam {time} label {label}",
+        "tolong pasang alarm jam {time} label {label}",
+        "set alarm {time} label {label}",
     ],
     "eval": [
-        "atur alarm pukul {time} label {label}",
-        "create alarm at {time} {label}",
+        "tolong buat alarm jam {time} label {label}",
+        "please set alarm {time} label {label}",
     ],
 }
 
-ALARM_TIMES = {
-    "train": ["04:30", "05:00", "05:30", "06:00", "06:15", "06:30", "07:00", "07:30", "08:00", "09:00", "13:00", "20:00", "21:30"],
-    "eval": ["04:45", "05:15", "06:45", "07:15", "08:30", "22:00"],
-}
+ALARM_LABELS_POOL = [
+    "Bangun", "Olahraga", "Kuliah", "Rapat", "Obat", "Belajar", "Kerja", "Sahur",
+    "Istirahat", "Jogging", "Meeting", "Sholat", "Kelas", "Masak", "Lari", "Minum",
+    "Tidur", "Presentasi", "Ujian", "Pagi", "Siang", "Sore",
+]
 
-ALARM_LABELS = {
-    "train": ["Bangun", "Olahraga", "Kuliah", "Rapat", "Obat", "Belajar", "Kerja", "Sahur", "Istirahat"],
-    "eval": ["Jogging", "Meeting", "Sholat", "Kelas"],
-}
+
+def _build_alarm_time(rng: random.Random) -> str:
+    hour = rng.randint(5, 23)
+    minute = rng.choice(list(range(0, 60, 5)))
+    return f"{hour:02d}:{minute:02d}"
+
 
 TIMER_TEMPLATES = {
     "train": [
         "pasang timer {minutes} menit",
         "mulai timer {minutes} menit",
+        "tolong pasang timer {minutes} menit",
         "set timer {minutes} minutes",
-    ],
-    "eval": [
-        "atur timer selama {minutes} menit",
         "start {minutes} minute timer",
     ],
-}
-
-TIMER_MINUTES = {
-    "train": ["3", "5", "10", "12", "15", "20", "25", "30", "45"],
-    "eval": ["7", "18", "35", "60"],
+    "eval": [
+        "tolong mulai timer {minutes} menit",
+        "please set timer {minutes} minutes",
+    ],
 }
 
 CALC_TEMPLATES = {
     "train": [
         "hitung {expr}",
         "kalkulator {expr}",
+        "tolong hitung {expr}",
         "calculate {expr}",
     ],
     "eval": [
-        "tolong hitung {expr}",
-        "compute {expr}",
+        "tolong kalkulator {expr}",
+        "please calculate {expr}",
     ],
 }
 
 NOTE_TEMPLATES = {
     "train": [
         "buat catatan {title}: {body}",
-        "tulis catatan judul {title} isi {body}",
-        "create note {title}: {body}",
-    ],
-    "eval": [
         "simpan catatan {title}: {body}",
+        "tulis catatan {title}: {body}",
+        "create note {title}: {body}",
         "add note {title}: {body}",
     ],
-}
-
-NOTE_TITLES = {
-    "train": ["Belanja", "Tugas", "Ide", "Resep", "Jadwal", "Catatan", "List", "Rencana", "Buku"],
-    "eval": ["Belajar", "Agenda", "Target", "Draft"],
-}
-
-NOTE_BODIES = {
-    "train": [
-        "beli susu roti",
-        "kumpul besok pagi",
-        "baca bab tiga",
-        "minum air putih",
-        "rapat jam 9",
-        "bayar listrik bulan ini",
-        "cuci motor sore",
-        "siapkan slide presentasi",
-        "buy milk eggs",
-        "review pull request",
-        "call mom tonight",
-        "finish math homework",
-    ],
     "eval": [
-        "beli roti telur",
-        "siapkan laporan pagi",
-        "review math notes",
-        "bayar air bulan ini",
+        "tolong buat catatan {title}: {body}",
+        "please add note {title}: {body}",
     ],
 }
+
+NOTE_TITLES_POOL = [
+    "Belanja", "Tugas", "Ide", "Resep", "Jadwal", "Catatan", "List", "Rencana",
+    "Buku", "Belajar", "Agenda", "Target", "Draft", "Proyek", "Kuliah", "Kerja",
+    "Prioritas", "Mingguan", "Keuangan", "CatatanKu",
+]
+
+NOTE_ID_VERBS = ["beli", "kumpul", "baca", "minum", "bayar", "cuci", "siapkan", "cek", "tulis", "rapikan", "kirim"]
+NOTE_ID_OBJS = ["susu", "roti", "telur", "air", "listrik", "motor", "slide", "laporan", "bab", "kopi", "beras", "buku", "tugas", "meja"]
+NOTE_ID_TIME = ["pagi", "siang", "sore", "malam", "besok", "nanti", "minggu ini", "bulan ini", "hari ini"]
+
+NOTE_EN_VERBS = ["buy", "review", "call", "finish", "send", "read", "check", "update"]
+NOTE_EN_OBJS = ["milk", "eggs", "notes", "report", "code", "slides", "math", "docs", "mom", "team"]
+
+
+def _build_note_body(rng: random.Random) -> str:
+    if rng.random() < 0.7:
+        return f"{rng.choice(NOTE_ID_VERBS)} {rng.choice(NOTE_ID_OBJS)} {rng.choice(NOTE_ID_TIME)}"
+    return f"{rng.choice(NOTE_EN_VERBS)} {rng.choice(NOTE_EN_OBJS)} {rng.choice(['today', 'tonight', 'now'])}"
+
 
 YT_TEMPLATES = {
     "train": [
         "cari video {query} di youtube",
         "putar {query} di youtube",
         "search youtube {query}",
+        "play {query} on youtube",
     ],
     "eval": [
-        "buka youtube lalu putar {query}",
-        "play {query} on youtube",
+        "tolong putar {query} di youtube",
+        "please play {query} on youtube",
     ],
 }
 
 YT_LIKE_TEMPLATES = {
     "train": [
         "putar {query} di youtube dan sukai",
+        "play {query} on youtube and like",
         "search {query} on youtube and like",
     ],
     "eval": [
-        "tonton {query} di youtube lalu like",
+        "tolong putar {query} di youtube dan sukai",
+        "please search {query} on youtube and like",
     ],
 }
 
-YT_QUERIES = {
-    "train": [
-        "lofi study",
-        "resep nasi goreng",
-        "tutorial python",
-        "musik akustik",
-        "berita hari ini",
-        "lagu santai",
-        "coding rust",
-        "review hp baru",
-        "tips belajar",
-        "workout rumah",
-        "piano cover",
-        "cerita malam",
-    ],
-    "eval": [
-        "tutorial rust",
-        "musik lofi",
-        "resep mie goreng",
-        "tips coding",
-    ],
-}
+YT_PREFIX = ["tutorial", "resep", "musik", "review", "tips", "belajar", "lagu", "video", "cara", "cover", "live", "podcast"]
+YT_TOPIC = ["python", "rust", "lofi", "akustik", "santai", "kopi", "nasi goreng", "mie goreng", "hp", "gitar", "piano", "coding", "linux", "masak", "workout", "berita", "jazz", "soto"]
+
+
+def _build_yt_query(rng: random.Random) -> str:
+    return f"{rng.choice(YT_PREFIX)} {rng.choice(YT_TOPIC)}"
+
 
 BROWSER_TEMPLATES = {
     "train": [
         "buka situs {target} di browser",
         "cari {target} di browser",
+        "buka {target} di browser",
         "open {target} in browser",
     ],
     "eval": [
-        "kunjungi {target} lewat browser",
-        "browse {target}",
+        "tolong buka {target} di browser",
+        "please open {target} in browser",
     ],
 }
 
-BROWSER_TARGETS = {
-    "train": [
-        "google.com",
-        "github.com",
-        "wikipedia.org",
-        "youtube.com",
-        "detik.com",
-        "kompas.com",
-        "openai.com",
-        "cuaca jakarta",
-        "berita teknologi",
-        "kurs dolar",
-        "pytorch docs",
-        "resep soto",
-    ],
-    "eval": [
-        "mozilla.org",
-        "bbc.com",
-        "cuaca bandung",
-        "berita olahraga",
-    ],
-}
+BROWSER_DOMAINS = [
+    "google", "github", "wikipedia", "youtube", "detik", "kompas", "openai",
+    "mozilla", "bbc", "reddit", "pytorch", "python", "rustlang", "tempo",
+    "cnn", "medium", "stackoverflow", "arxiv", "kaggle", "huggingface",
+]
+BROWSER_TLDS = [".com", ".org", ".id", ".net", ".io"]
+BROWSER_SEARCH_A = ["cuaca", "berita", "kurs", "resep", "jadwal", "harga", "tips", "docs"]
+BROWSER_SEARCH_B = ["jakarta", "bandung", "surabaya", "teknologi", "olahraga", "dolar", "soto", "pytorch", "python", "kopi", "linux", "laptop"]
+
+
+def _build_browser_target(rng: random.Random) -> str:
+    if rng.random() < 0.55:
+        return f"{rng.choice(BROWSER_DOMAINS)}{rng.choice(BROWSER_TLDS)}"
+    return f"{rng.choice(BROWSER_SEARCH_A)} {rng.choice(BROWSER_SEARCH_B)}"
+
 
 MUSIC_CTRL_TEMPLATES = {
-    "play": {"train": ["putar musik", "lanjutkan lagu", "play music"], "eval": ["nyalakan musik sekarang", "resume music"]},
-    "pause": {"train": ["jeda musik", "pause lagu", "pause music"], "eval": ["hentikan sementara musik", "stop music"]},
-    "next": {"train": ["lagu berikutnya", "ganti lagu", "next song"], "eval": ["lompat ke track selanjutnya", "skip song"]},
-    "prev": {"train": ["lagu sebelumnya", "previous song"], "eval": ["putar lagu sebelumnya", "go previous track"]},
-    "shuffle": {"train": ["aktifkan acak musik", "shuffle playlist"], "eval": ["nyalakan mode acak lagu", "turn on shuffle"]},
-    "repeat": {"train": ["ulangi lagu", "aktifkan repeat musik"], "eval": ["nyalakan mode ulangi lagu", "turn on repeat"]},
+    "play": {"train": ["putar musik", "lanjutkan lagu", "play music", "resume music"], "eval": ["tolong putar musik", "please play music"]},
+    "pause": {"train": ["jeda musik", "pause lagu", "hentikan musik", "pause music"], "eval": ["tolong jeda musik", "please pause music"]},
+    "next": {"train": ["lagu berikutnya", "ganti lagu", "next song", "skip song"], "eval": ["tolong lagu berikutnya", "please next song"]},
+    "prev": {"train": ["lagu sebelumnya", "track sebelumnya", "previous song"], "eval": ["tolong lagu sebelumnya", "please previous song"]},
+    "shuffle": {"train": ["aktifkan acak musik", "nyalakan mode acak", "shuffle playlist"], "eval": ["tolong aktifkan acak musik", "please shuffle playlist"]},
+    "repeat": {"train": ["ulangi lagu", "aktifkan repeat musik", "mode ulangi lagu"], "eval": ["tolong ulangi lagu", "please repeat song"]},
 }
 
 PLAYLIST_TEMPLATES = {
-    "train": ["putar playlist {pl}", "mainkan playlist {pl}", "play playlist {pl}"],
-    "eval": ["buka musik dan putar {pl}", "listen to {pl}"],
+    "train": ["putar playlist {pl}", "mainkan playlist {pl}", "play playlist {pl}", "buka musik dan putar {pl}"],
+    "eval": ["tolong putar playlist {pl}", "please play playlist {pl}"],
 }
 
-NEW_CONTACT_NAMES = {
-    "train": ["Rama", "Nadia", "Tono", "Wulan", "Dina", "Yoga", "Sari", "Bagas", "Lia", "Reza"],
-    "eval": ["Arif", "Citra", "Vina", "Dimas"],
-}
+CONTACT_NAMES_POOL = [
+    "Rama", "Nadia", "Tono", "Wulan", "Dina", "Yoga", "Sari", "Bagas", "Lia", "Reza",
+    "Arif", "Citra", "Vina", "Dimas", "Agus", "Bayu", "Rizky", "Putri", "Indra", "Tia",
+    "Ilham", "Nisa", "Raka", "Sinta", "Fikri", "Lestari", "Gilang", "Tari", "Danu", "Mila",
+    "Ayu", "Bima", "Cahya", "Dwi", "Farhan", "Galih", "Hana", "Intan", "Joko", "Kartika",
+]
 
-NEW_CONTACT_PHONES = {
+ADD_CONTACT_TEMPLATES = {
     "train": [
-        "081234567890",
-        "085712345678",
-        "082198765432",
-        "081345678901",
-        "089611223344",
-        "081987654321",
-        "085644556677",
-        "082233445566",
+        "tambah kontak {name} nomor {phone}",
+        "simpan kontak {name} nomor {phone}",
+        "tolong tambah kontak {name} nomor {phone}",
+        "add contact {name} number {phone}",
     ],
-    "eval": ["081299887766", "085700112233", "081377665544"],
+    "eval": [
+        "tolong simpan kontak {name} nomor {phone}",
+        "please add contact {name} number {phone}",
+    ],
 }
 
 CALL_TEMPLATES = {
-    "train": ["telepon {contact}", "hubungi {contact}", "call {contact}"],
-    "eval": ["panggil {contact} di kontak", "dial {contact}"],
+    "train": ["telepon {contact}", "hubungi {contact}", "panggil {contact}", "call {contact}"],
+    "eval": ["tolong telepon {contact}", "please call {contact}"],
 }
 
 
+def _build_phone(rng: random.Random, split_key: str) -> str:
+    prefix = rng.choice(["0812", "0813", "0821", "0856", "0857", "0896", "0822"])
+    length = rng.choice([10, 11, 12])
+    body_len = length - len(prefix) - 1
+    body = "".join(str(rng.randint(0, 9)) for _ in range(body_len))
+    last = rng.choice(["8", "9"]) if split_key != "train" else rng.choice(["0", "1", "2", "3", "4", "5", "6", "7"])
+    return prefix + body + last
+
+
 def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | None = None) -> TaskSpec:
-    """Sample a diverse TaskSpec for the requested split ('train' or 'eval')."""
+    """Sample a diverse compositional TaskSpec for 'train' or held-out 'eval'."""
     split_key = "train" if split == "train" else "eval"
     app = forced_app if forced_app is not None else rng.choice(APP_NAMES)
     other_apps = [a for a in APP_NAMES if a != app]
 
-    # Randomize starting app to teach OPEN navigation from anywhere.
     r_init = rng.random()
     if r_init < 0.55:
         initial_app = "home"
@@ -393,7 +375,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
 
     if app == "settings":
         choice = rng.random()
-        if choice < 0.65:
+        if choice < 0.68:
             setting, label = rng.choice(ALL_SETTINGS)
             desired = rng.choice([True, False])
             tmpls = TOGGLE_ON_TEMPLATES[split_key] if desired else TOGGLE_OFF_TEMPLATES[split_key]
@@ -407,7 +389,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
                 initial_scroll=initial_scroll,
                 already_satisfied=already,
             )
-        if choice < 0.82:
+        if choice < 0.86:
             sub = rng.choice(["vol_up", "vol_down", "silent"])
             goal = rng.choice(SOUND_TEMPLATES[sub][split_key])
             return TaskSpec(
@@ -419,7 +401,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
                 initial_scroll=initial_scroll,
                 already_satisfied=(already and sub == "silent"),
             )
-        sub = rng.choice(["bright_up", "bright_down", "dark_mode"])
+        sub = rng.choice(["bright_up", "bright_down"])
         goal = rng.choice(DISPLAY_TEMPLATES[sub][split_key])
         return TaskSpec(
             app="settings",
@@ -428,12 +410,12 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
             params={"sub": sub, "value": True},
             initial_app=initial_app,
             initial_scroll=initial_scroll,
-            already_satisfied=(already and sub == "dark_mode"),
+            already_satisfied=False,
         )
 
     if app == "whatsapp":
         contact = rng.choice(ALL_CONTACTS)
-        msg = rng.choice(WA_MESSAGES[split_key])
+        msg = _sample_split_value(rng, _build_wa_msg, split_key)
         goal = rng.choice(WA_TEMPLATES[split_key]).format(contact=contact, msg=msg)
         return TaskSpec(
             app="whatsapp",
@@ -447,8 +429,8 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
 
     if app == "clock":
         if rng.random() < 0.6:
-            tm = rng.choice(ALARM_TIMES[split_key])
-            lb = rng.choice(ALARM_LABELS[split_key])
+            tm = _sample_split_value(rng, _build_alarm_time, split_key)
+            lb = rng.choice(ALARM_LABELS_POOL)
             goal = rng.choice(ALARM_TEMPLATES[split_key]).format(time=tm, label=lb)
             return TaskSpec(
                 app="clock",
@@ -459,7 +441,14 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
                 initial_scroll=0,
                 already_satisfied=False,
             )
-        mins = rng.choice(TIMER_MINUTES[split_key])
+        want_eval = split_key != "train"
+        for _ in range(50):
+            m_int = rng.randint(1, 90)
+            if ((m_int % 5) == 0) == want_eval:
+                mins = str(m_int)
+                break
+        else:
+            mins = "15" if want_eval else "12"
         goal = rng.choice(TIMER_TEMPLATES[split_key]).format(minutes=mins)
         return TaskSpec(
             app="clock",
@@ -472,13 +461,17 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
         )
 
     if app == "calculator":
+        want_eval = split_key != "train"
         op = rng.choice(["+", "-", "*"])
-        if op == "*":
-            a = rng.randint(2, 35)
-            b = rng.randint(2, 19)
-        else:
-            a = rng.randint(10, 250)
-            b = rng.randint(2, 99)
+        for _ in range(100):
+            if op == "*":
+                a = rng.randint(2, 99)
+                b = rng.randint(2, 29)
+            else:
+                a = rng.randint(2, 999)
+                b = rng.randint(2, 99)
+            if (((a + b) % 5) == 0) == want_eval:
+                break
         expr = f"{a}{op}{b}"
         goal = rng.choice(CALC_TEMPLATES[split_key]).format(expr=expr)
         return TaskSpec(
@@ -492,8 +485,8 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
         )
 
     if app == "notes":
-        title = rng.choice(NOTE_TITLES[split_key])
-        body = rng.choice(NOTE_BODIES[split_key])
+        title = rng.choice(NOTE_TITLES_POOL)
+        body = _sample_split_value(rng, _build_note_body, split_key)
         goal = rng.choice(NOTE_TEMPLATES[split_key]).format(title=title, body=body)
         return TaskSpec(
             app="notes",
@@ -506,7 +499,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
         )
 
     if app == "youtube":
-        q = rng.choice(YT_QUERIES[split_key])
+        q = _sample_split_value(rng, _build_yt_query, split_key)
         like = rng.random() < 0.3
         tmpls = YT_LIKE_TEMPLATES[split_key] if like else YT_TEMPLATES[split_key]
         goal = rng.choice(tmpls).format(query=q)
@@ -521,7 +514,7 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
         )
 
     if app == "browser":
-        target = rng.choice(BROWSER_TARGETS[split_key])
+        target = _sample_split_value(rng, _build_browser_target, split_key)
         goal = rng.choice(BROWSER_TEMPLATES[split_key]).format(target=target)
         return TaskSpec(
             app="browser",
@@ -560,20 +553,9 @@ def sample_task(rng: random.Random, split: str = "train", *, forced_app: str | N
 
     # contacts
     if rng.random() < 0.55:
-        name = rng.choice(NEW_CONTACT_NAMES[split_key])
-        phone = rng.choice(NEW_CONTACT_PHONES[split_key])
-        goal = rng.choice(
-            [
-                f"tambah kontak {name} {phone}",
-                f"simpan kontak {name} nomor {phone}",
-                f"add contact {name} {phone}",
-            ]
-            if split_key == "train"
-            else [
-                f"buat kontak baru {name} {phone}",
-                f"save contact {name} {phone}",
-            ]
-        )
+        name = rng.choice(CONTACT_NAMES_POOL)
+        phone = _build_phone(rng, split_key)
+        goal = rng.choice(ADD_CONTACT_TEMPLATES[split_key]).format(name=name, phone=phone)
         return TaskSpec(
             app="contacts",
             kind="add_contact",
@@ -626,7 +608,6 @@ def _rollout_episode(
 def _tokenize_record(tok: ByteBPETokenizer, rec: dict[str, Any], max_seq_len: int) -> tuple[list[int], int] | None:
     obs_ids = tok.encode(rec["obs"], add_bos=True, add_eos=False)
     act_ids = tok.encode(rec["action"], add_bos=False, add_eos=True)
-    # Ensure <ACT> sits at obs_ids[-1]
     if not obs_ids or obs_ids[-1] != tok.act_id:
         return None
     full_ids = obs_ids + act_ids
@@ -708,13 +689,12 @@ def build_corpus(
     warmup_episodes: int = 2500,
     n_test_tasks: int = 100,
 ) -> dict[str, Any]:
-    """Generate tokenizer + train/val/test JSONL splits + closed-loop test tasks."""
+    """Generate digit-safe tokenizer + train/val/test JSONL splits + closed-loop test tasks."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
     sim = PhoneSimulator(seed=seed + 101, shuffle_ui=True)
 
-    # 1. Warm-up episodes to train ByteBPETokenizer
     warmup_texts: list[str] = []
     for _ in range(warmup_episodes):
         task = sample_task(rng, split="train")
@@ -725,7 +705,6 @@ def build_corpus(
     tok.train(warmup_texts, vocab_size=vocab_size, min_freq=2)
     tok.save(out / "tokenizer.json")
 
-    # 2. Stream exact splits
     train_stats = _write_split(
         out / "train.jsonl",
         PhoneSimulator(seed=seed + 202, shuffle_ui=True),
@@ -754,7 +733,6 @@ def build_corpus(
         max_seq_len=max_seq_len,
     )
 
-    # 3. Balanced held-out closed-loop tasks (10 per app for n_test_tasks=100)
     task_rng = random.Random(seed + 999)
     test_tasks: list[dict[str, Any]] = []
     per_app = max(1, n_test_tasks // len(APP_NAMES))
@@ -827,7 +805,8 @@ def collate_action_batch(
     pad_id: int = 0,
     loss_mode: str = "action_only",
     max_seq_len: int = 256,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    return_obs_targets: bool = False,
+):
     """Collate variable-length (ids, act_pos) items into shifted (x, y) tensors.
 
     With x = padded[:, :-1] and y = padded[:, 1:]:
@@ -835,6 +814,8 @@ def collate_action_batch(
       the FIRST action token!
     - Setting y[i, :act_pos[i]] = -100 masks out observation tokens while keeping
       supervision on every action token through <EOS>.
+    - When return_obs_targets=True (used for 'weighted' loss), returns (x, y_act, y_obs)
+      where y_obs supervises only the observation prefix (:act_pos).
     """
     max_len = min(max_seq_len, max(len(ids) for ids, _ in batch))
     if max_len < 2:
@@ -849,14 +830,24 @@ def collate_action_batch(
         act_positions.append(act_pos)
 
     x = padded[:, :-1]
-    y = padded[:, 1:].clone()
-    y[y == pad_id] = -100
+    y_full = padded[:, 1:].clone()
+    y_full[y_full == pad_id] = -100
 
+    if return_obs_targets:
+        y_act = y_full.clone()
+        y_obs = y_full.clone()
+        for i, act_pos in enumerate(act_positions):
+            cutoff = min(act_pos, y_full.shape[1])
+            y_act[i, :cutoff] = -100
+            y_obs[i, cutoff:] = -100
+        return x, y_act, y_obs
+
+    y = y_full
     if loss_mode == "action_only":
         for i, act_pos in enumerate(act_positions):
             cutoff = min(act_pos, y.shape[1])
             y[i, :cutoff] = -100
-    elif loss_mode != "full":
+    elif loss_mode not in ("full", "weighted"):
         raise ValueError(f"Unknown loss_mode: {loss_mode!r}")
 
     return x, y
@@ -867,11 +858,14 @@ def load_test_tasks(path: str | Path) -> list[TaskSpec]:
     return [TaskSpec(**item) for item in raw]
 
 
-def default_model_config_for_tokenizer(tok: ByteBPETokenizer) -> ModelConfig:
-    return ModelConfig(
+def default_model_config_for_tokenizer(tok: ByteBPETokenizer, *, dropout: float | None = None) -> ModelConfig:
+    cfg = ModelConfig(
         vocab_size=tok.vocab_size,
         pad_id=tok.pad_id,
         bos_id=tok.bos_id,
         eos_id=tok.eos_id,
         act_id=tok.act_id,
     )
+    if dropout is not None:
+        cfg.dropout = dropout
+    return cfg

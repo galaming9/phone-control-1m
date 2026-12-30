@@ -10,11 +10,11 @@ on:
       epochs:
         description: "Number of training epochs"
         required: true
-        default: "2"
+        default: "8"
       batch_size:
         description: "Batch size"
         required: true
-        default: "16"
+        default: "32"
       lr:
         description: "Peak learning rate"
         required: true
@@ -50,6 +50,10 @@ jobs:
             --epochs "${{ inputs.epochs }}" \
             --batch-size "${{ inputs.batch_size }}" \
             --lr "${{ inputs.lr }}" \
+            --loss-mode weighted \
+            --obs-loss-weight 0.15 \
+            --dropout 0.05 \
+            --weight-decay 0.05 \
             --seed "${{ inputs.seed }}" \
             --device cpu
 

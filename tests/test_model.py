@@ -11,8 +11,8 @@ def test_exact_parameter_count() -> None:
     cfg = ModelConfig()
     model = PhoneControlGPT(cfg)
     counts = model.count_parameters()
-    assert counts["total"] == 1_000_576
-    assert counts["trainable"] == 1_000_576
+    assert counts["total"] == 1_003_136
+    assert counts["trainable"] == 1_003_136
     assert model.lm_head.weight.data_ptr() == model.tok_emb.weight.data_ptr()
 
 

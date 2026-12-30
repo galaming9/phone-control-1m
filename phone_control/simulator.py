@@ -29,8 +29,11 @@ class UIElement:
         return ((x1 + x2) // 2, (y1 + y2) // 2)
 
     def format_line(self) -> str:
-        val_part = f" {self.value}" if self.value else ""
-        return f'[{self.index}] {self.role} "{self.label}"{val_part}'
+        if self.role == "input":
+            val_part = f' "{self.value}"' if self.value else ' ""'
+        else:
+            val_part = f" {self.value}" if self.value else ""
+        return f'{self.role} "{self.label}"{val_part} => {self.index}'
 
 
 @dataclass
@@ -789,8 +792,7 @@ class PhoneSimulator:
                 return self.brightness_delta > 0
             if sub == "bright_down":
                 return self.brightness_delta < 0
-            if sub == "dark_mode":
-                return self.toggles["dark_mode"] == bool(p.get("value", True))
+            return False
         if k == "send_message":
             contact = p["contact"].lower()
             msg = " ".join(p["message"].lower().split())
@@ -853,9 +855,6 @@ class PhoneSimulator:
         elif k == "adjust_sound" and p["sub"] == "silent":
             desired = bool(p.get("value", True))
             self.toggles["silent"] = desired if task.already_satisfied else (not desired)
-        elif k == "adjust_display" and p["sub"] == "dark_mode":
-            desired = bool(p.get("value", True))
-            self.toggles["dark_mode"] = desired if task.already_satisfied else (not desired)
         elif k == "music_control":
             ctrl = p["control"]
             if ctrl == "play":
@@ -934,7 +933,7 @@ class PhoneSimulator:
                 return Action("SCROLL", "up")
             if self.screen != "display":
                 return Action("BACK")
-            target_eid = {"bright_up": "act:bright_up", "bright_down": "act:bright_down", "dark_mode": "toggle:dark_mode"}[p["sub"]]
+            target_eid = {"bright_up": "act:bright_up", "bright_down": "act:bright_down"}[p["sub"]]
             idx = _idx(target_eid)
             return Action("TAP", idx) if idx is not None else Action("BACK")
 

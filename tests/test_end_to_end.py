@@ -30,6 +30,8 @@ def test_end_to_end_pipeline(tmp_path) -> None:
         epochs=1,
         batch_size=8,
         lr=3e-3,
+        loss_mode="weighted",
+        obs_loss_weight=0.15,
         device_arg="cpu",
         eval_every=10,
         max_steps=12,
