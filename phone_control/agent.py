@@ -8,7 +8,7 @@ import time
 
 import torch
 
-from .actions import Action, format_action_human, parse_action
+from .actions import Action, format_action_human, parse_action, resolve_action_index
 from .adb_bridge import (
     ADBPhoneController,
     SAMPLE_SETTINGS_XML,
@@ -62,6 +62,7 @@ def run_sim_episode(
     max_steps: int = 8,
     seed: int = 42,
     sim: PhoneSimulator | None = None,
+    resolve_labels: bool = True,
 ) -> None:
     phone = sim if sim is not None else PhoneSimulator(seed=seed, shuffle_ui=False)
     if sim is None:
@@ -78,6 +79,8 @@ def run_sim_episode(
         if action is None:
             print(f"[step {step_idx}] INVALID OUTPUT: {raw!r} ({lat_ms:.2f} ms)")
             break
+        if resolve_labels:
+            action = resolve_action_index(action, phone.get_elements())
         ok, info = phone.step(action)
         print(
             f"[step {step_idx}] app={phone.current_app:10s} | "
@@ -87,7 +90,14 @@ def run_sim_episode(
             break
 
 
-def run_interactive(agent: PhoneControlAgent, *, start_app: str = "home", max_steps: int = 8, seed: int = 42) -> None:
+def run_interactive(
+    agent: PhoneControlAgent,
+    *,
+    start_app: str = "home",
+    max_steps: int = 8,
+    seed: int = 42,
+    resolve_labels: bool = True,
+) -> None:
     phone = PhoneSimulator(seed=seed, shuffle_ui=False)
     phone.reset(initial_app=start_app)
     print("PhoneControlLM Interactive Simulator")
@@ -111,7 +121,7 @@ def run_interactive(agent: PhoneControlAgent, *, start_app: str = "home", max_st
             for el in phone.get_elements():
                 print(" ", el.format_line())
             continue
-        run_sim_episode(agent, goal, max_steps=max_steps, sim=phone)
+        run_sim_episode(agent, goal, max_steps=max_steps, sim=phone, resolve_labels=resolve_labels)
 
 
 def run_adb(
@@ -122,6 +132,7 @@ def run_adb(
     mock_xml: bool = False,
     serial: str | None = None,
     max_steps: int = 8,
+    resolve_labels: bool = True,
 ) -> None:
     ctrl = ADBPhoneController(serial=serial)
     history: list[Action] = []
@@ -135,6 +146,8 @@ def run_adb(
         if action is None:
             print(f"INVALID OUTPUT: {raw!r} ({lat_ms:.2f} ms)")
             return
+        if resolve_labels:
+            action = resolve_action_index(action, elements)
         cmds = ctrl.execute_action(action, elements, dry_run=True)
         print(f"Predicted: {format_action_human(action)} ({lat_ms:.2f} ms)")
         for cmd in cmds:
@@ -155,6 +168,8 @@ def run_adb(
         if action is None:
             print(f"[step {step_idx}] INVALID OUTPUT: {raw!r} ({lat_ms:.2f} ms)")
             break
+        if resolve_labels:
+            action = resolve_action_index(action, elements)
         cmds = ctrl.execute_action(action, elements, dry_run=dry_run)
         print(f"[step {step_idx}] app={app} | {format_action_human(action)} ({lat_ms:.2f} ms)")
         for cmd in cmds:
@@ -179,12 +194,20 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--mock-xml", action="store_true")
     parser.add_argument("--execute", action="store_true", help="Actually execute ADB commands (default is dry-run)")
+    parser.add_argument("--no-label-resolve", action="store_true", help="Disable unambiguous label-name index resolution")
     parser.add_argument("--serial", default=None)
     args = parser.parse_args()
 
+    resolve_labels = not args.no_label_resolve
     agent = PhoneControlAgent.from_checkpoint(args.checkpoint, device=args.device)
     if args.mode == "interactive":
-        run_interactive(agent, start_app=args.start_app, max_steps=args.max_steps, seed=args.seed)
+        run_interactive(
+            agent,
+            start_app=args.start_app,
+            max_steps=args.max_steps,
+            seed=args.seed,
+            resolve_labels=resolve_labels,
+        )
     elif args.mode == "adb":
         if not args.goal:
             parser.error("--goal is required for --mode adb")
@@ -195,11 +218,19 @@ def main() -> None:
             mock_xml=args.mock_xml,
             serial=args.serial,
             max_steps=args.max_steps,
+            resolve_labels=resolve_labels,
         )
     else:
         if not args.goal:
             parser.error("--goal is required for --mode sim")
-        run_sim_episode(agent, args.goal, start_app=args.start_app, max_steps=args.max_steps, seed=args.seed)
+        run_sim_episode(
+            agent,
+            args.goal,
+            start_app=args.start_app,
+            max_steps=args.max_steps,
+            seed=args.seed,
+            resolve_labels=resolve_labels,
+        )
 
 
 if __name__ == "__main__":

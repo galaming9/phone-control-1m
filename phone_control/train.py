@@ -172,6 +172,7 @@ def train_model(
     max_steps: int = 0,
     seed: int = 42,
     max_gen_val: int = 200,
+    init_from: str | Path | None = None,
 ) -> dict[str, Any]:
     set_seed(seed)
     device = resolve_device(device_arg)
@@ -193,6 +194,10 @@ def train_model(
     tok = ByteBPETokenizer.load(data_path / "tokenizer.json")
     model_cfg = default_model_config_for_tokenizer(tok, dropout=dropout)
     model = PhoneControlGPT(model_cfg).to(device)
+    if init_from is not None:
+        init_payload = torch.load(Path(init_from), map_location=device, weights_only=True)
+        model.load_state_dict(init_payload["model_state_dict"])
+        print(f"[train] Initialized weights from {init_from}")
     param_counts = model.count_parameters()
 
     train_ds = ActionSFTDataset(data_path / "train.jsonl", max_seq_len=model_cfg.max_seq_len)
@@ -241,6 +246,7 @@ def train_model(
         "eval_every": eval_every,
         "max_steps": max_steps,
         "seed": seed,
+        "init_from": str(init_from) if init_from is not None else None,
     }
 
     print(
@@ -413,6 +419,7 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=0)
     parser.add_argument("--max-gen-val", type=int, default=200)
     parser.add_argument("--seed", type=int, default=defaults.seed)
+    parser.add_argument("--init-from", default=None, help="Optional checkpoint path to initialize weights for Stage-2 polish/fine-tuning")
     args = parser.parse_args()
 
     train_model(
@@ -435,6 +442,7 @@ def main() -> None:
         max_steps=args.max_steps,
         seed=args.seed,
         max_gen_val=args.max_gen_val,
+        init_from=args.init_from,
     )
 
 

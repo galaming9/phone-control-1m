@@ -11,7 +11,7 @@ from typing import Any
 
 import torch
 
-from .actions import action_equal, format_action_human, parse_action
+from .actions import action_equal, format_action_human, parse_action, resolve_action_index
 from .config import ModelConfig
 from .dataset import ActionSFTDataset, load_test_tasks
 from .model import PhoneControlGPT
@@ -155,6 +155,7 @@ def evaluate_closed_loop(
     *,
     max_steps: int = 8,
     seed: int = 42,
+    resolve_labels: bool = False,
 ) -> dict[str, Any]:
     tasks = load_test_tasks(test_tasks_path)
     sim = PhoneSimulator(seed=seed + 777, shuffle_ui=True)
@@ -188,6 +189,8 @@ def evaluate_closed_loop(
             if pred is None:
                 trace.append(f"INVALID({pred_raw.strip()})")
                 break
+            if resolve_labels:
+                pred = resolve_action_index(pred, sim.get_elements())
             trace.append(format_action_human(pred))
             sim.step(pred)
             if pred.kind == "DONE":
@@ -245,7 +248,10 @@ def evaluate_checkpoint(
 
     offline = evaluate_offline(model, tok, data / "test.jsonl", device=device, max_samples=max_offline)
     closed_loop = evaluate_closed_loop(
-        model, tok, data / "test_tasks.json", device=device, max_steps=max_steps, seed=seed
+        model, tok, data / "test_tasks.json", device=device, max_steps=max_steps, seed=seed, resolve_labels=False
+    )
+    closed_loop_resolved = evaluate_closed_loop(
+        model, tok, data / "test_tasks.json", device=device, max_steps=max_steps, seed=seed, resolve_labels=True
     )
 
     report = {
@@ -256,6 +262,7 @@ def evaluate_checkpoint(
         "train_metrics": payload.get("metrics", {}),
         "offline": offline,
         "closed_loop": closed_loop,
+        "closed_loop_resolved": closed_loop_resolved,
     }
     if out_path is not None:
         out = Path(out_path)
@@ -291,7 +298,8 @@ def main() -> None:
             "offline_exact_pct": report["offline"]["exact_match_pct"],
             "offline_verb_pct": report["offline"]["verb_match_pct"],
             "type_text_pct": report["offline"]["type_text_match_pct"],
-            "closed_loop_success_pct": report["closed_loop"]["success_rate_pct"],
+            "closed_loop_strict_pct": report["closed_loop"]["success_rate_pct"],
+            "closed_loop_grounded_pct": report["closed_loop_resolved"]["success_rate_pct"],
             "closed_loop_latency_ms": report["closed_loop"]["mean_latency_ms"],
         },
         indent=2,

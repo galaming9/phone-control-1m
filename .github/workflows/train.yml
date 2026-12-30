@@ -54,6 +54,8 @@ jobs:
             --obs-loss-weight 0.10 \
             --dropout 0.0 \
             --weight-decay 0.03 \
+            --polish-epochs 8 \
+            --polish-lr 0.0006 \
             --seed "${{ inputs.seed }}" \
             --device cpu
 
@@ -80,7 +82,8 @@ jobs:
               f.write(f"- **Corpus train tokens:** `{exp['corpus']['train']['total_tokens']:,}`\n")
               f.write(f"- **Tokens seen:** `{exp['training']['total_tokens_seen']:,}`\n")
               f.write(f"- **Offline exact match:** `{exp['evaluation']['offline']['exact_match_pct']}%`\n")
-              f.write(f"- **Closed-loop 100 tasks:** `{exp['evaluation']['closed_loop']['success_rate_pct']}%` (`{exp['evaluation']['closed_loop']['solved']}/{exp['evaluation']['closed_loop']['tasks']}`)\n")
+              f.write(f"- **Closed-loop strict (raw index):** `{exp['evaluation']['closed_loop']['success_rate_pct']}%` (`{exp['evaluation']['closed_loop']['solved']}/{exp['evaluation']['closed_loop']['tasks']}`)\n")
+              f.write(f"- **Closed-loop grounded (label-resolved):** `{exp['evaluation']['closed_loop_resolved']['success_rate_pct']}%` (`{exp['evaluation']['closed_loop_resolved']['solved']}/{exp['evaluation']['closed_loop_resolved']['tasks']}`)\n")
               f.write(f"- **Mean latency:** `{exp['evaluation']['closed_loop']['mean_latency_ms']} ms/step`\n")
               f.write(f"- **FP32 / INT8 size:** `{quant['fp32_mb']} MB` / `{quant['int8_mb']} MB` (`{quant['agreement_pct']}%` agreement)\n")
           PY

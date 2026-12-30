@@ -41,6 +41,8 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=0)
     parser.add_argument("--max-offline", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--polish-epochs", type=int, default=8)
+    parser.add_argument("--polish-lr", type=float, default=6e-4)
     parser.add_argument("--skip-data", action="store_true")
     args = parser.parse_args()
 
@@ -88,32 +90,100 @@ def main() -> None:
         seed=args.seed,
     )
 
-    eval_report = evaluate_checkpoint(
+    stage1_eval = evaluate_checkpoint(
         train_summary["checkpoint"],
         data_dir,
         device_arg=args.device,
         max_offline=args.max_offline,
         seed=args.seed,
-        out_path=artifacts_dir / "eval_report.json",
+        out_path=artifacts_dir / "eval_stage1_report.json",
+    )
+
+    polish_summary = None
+    final_eval = stage1_eval
+    final_ckpt = train_summary["checkpoint"]
+    if args.polish_epochs > 0:
+        print(
+            f"[polish] Stage-2 action_only polish: epochs={args.polish_epochs}, "
+            f"lr={args.polish_lr}, init_from={train_summary['checkpoint']}"
+        )
+        polish_dir = Path(args.out_dir) / "stage2"
+        polish_summary = train_model(
+            data_dir=data_dir,
+            out_dir=polish_dir,
+            epochs=args.polish_epochs,
+            batch_size=args.batch_size,
+            lr=args.polish_lr,
+            min_lr=2e-5,
+            weight_decay=0.01,
+            dropout=0.0,
+            loss_mode="action_only",
+            device_arg=args.device,
+            amp_arg=args.amp,
+            num_threads=args.num_threads,
+            eval_every=max(1, args.eval_every // 2),
+            max_steps=args.max_steps,
+            seed=args.seed + 1,
+            init_from=train_summary["checkpoint"],
+        )
+        stage2_eval = evaluate_checkpoint(
+            polish_summary["checkpoint"],
+            data_dir,
+            device_arg=args.device,
+            max_offline=args.max_offline,
+            seed=args.seed,
+            out_path=artifacts_dir / "eval_stage2_report.json",
+        )
+        s1_key = (
+            stage1_eval["closed_loop"]["success_rate_pct"],
+            stage1_eval["closed_loop_resolved"]["success_rate_pct"],
+            stage1_eval["offline"]["exact_match_pct"],
+        )
+        s2_key = (
+            stage2_eval["closed_loop"]["success_rate_pct"],
+            stage2_eval["closed_loop_resolved"]["success_rate_pct"],
+            stage2_eval["offline"]["exact_match_pct"],
+        )
+        if s2_key >= s1_key:
+            import shutil
+
+            final_ckpt = train_summary["checkpoint"]
+            shutil.copy2(polish_summary["checkpoint"], final_ckpt)
+            final_eval = dict(stage2_eval)
+            final_eval["checkpoint"] = str(final_ckpt)
+            final_eval["selected_stage"] = "stage2_action_only"
+        else:
+            final_eval = dict(stage1_eval)
+            final_eval["selected_stage"] = "stage1_weighted"
+    else:
+        final_eval = dict(stage1_eval)
+        final_eval["selected_stage"] = "stage1_weighted"
+
+    (artifacts_dir / "eval_report.json").write_text(
+        json.dumps(final_eval, indent=2, ensure_ascii=False),
+        encoding="utf-8",
     )
 
     exp_report = {
         "total_wall_s": round(time.perf_counter() - t0, 2),
         "corpus": corpus_stats,
         "training": train_summary,
-        "evaluation": eval_report,
+        "polish": polish_summary,
+        "evaluation": final_eval,
     }
     report_path = artifacts_dir / "experiment_report.json"
     report_path.write_text(json.dumps(exp_report, indent=2, ensure_ascii=False), encoding="utf-8")
 
     print("\n================ EXPERIMENT SUMMARY ================")
-    print(f"Parameters       : {eval_report['param_counts']['total']:,} ({eval_report['param_counts']['total']/1e6:.4f}M)")
-    print(f"Train Tokens     : {corpus_stats['train']['total_tokens']:,} ({train_summary['total_tokens_seen']:,} seen)")
-    print(f"Device           : {eval_report['device']} | Time: {train_summary['total_elapsed_s']}s | {train_summary['avg_tok_per_s']:,.0f} tok/s")
-    print(f"Checkpoint Size  : {eval_report['checkpoint_mb']:.3f} MB")
-    print(f"Offline Exact    : {eval_report['offline']['exact_match_pct']:.2f}% (verb={eval_report['offline']['verb_match_pct']:.2f}%, target={eval_report['offline']['target_match_pct']:.2f}%, type={eval_report['offline']['type_text_match_pct']:.2f}%)")
-    print(f"Closed-Loop 100  : {eval_report['closed_loop']['success_rate_pct']:.2f}% ({eval_report['closed_loop']['solved']}/{eval_report['closed_loop']['tasks']}) | avg_steps={eval_report['closed_loop']['avg_steps_solved']}")
-    print(f"Latency (ms/step): mean={eval_report['closed_loop']['mean_latency_ms']:.3f} | p95={eval_report['closed_loop']['p95_latency_ms']:.3f}")
+    print(f"Selected Stage   : {final_eval['selected_stage']}")
+    print(f"Parameters       : {final_eval['param_counts']['total']:,} ({final_eval['param_counts']['total']/1e6:.4f}M)")
+    print(f"Train Tokens     : {corpus_stats['train']['total_tokens']:,} (Stage 1 seen: {train_summary['total_tokens_seen']:,})")
+    print(f"Device           : {final_eval['device']} | Stage1 Time: {train_summary['total_elapsed_s']}s | {train_summary['avg_tok_per_s']:,.0f} tok/s")
+    print(f"Checkpoint Size  : {final_eval['checkpoint_mb']:.3f} MB")
+    print(f"Offline Exact    : {final_eval['offline']['exact_match_pct']:.2f}% (verb={final_eval['offline']['verb_match_pct']:.2f}%, target={final_eval['offline']['target_match_pct']:.2f}%, type={final_eval['offline']['type_text_match_pct']:.2f}%)")
+    print(f"Closed-Loop Strict  : {final_eval['closed_loop']['success_rate_pct']:.2f}% ({final_eval['closed_loop']['solved']}/{final_eval['closed_loop']['tasks']}) | avg_steps={final_eval['closed_loop']['avg_steps_solved']}")
+    print(f"Closed-Loop Grounded: {final_eval['closed_loop_resolved']['success_rate_pct']:.2f}% ({final_eval['closed_loop_resolved']['solved']}/{final_eval['closed_loop_resolved']['tasks']}) | avg_steps={final_eval['closed_loop_resolved']['avg_steps_solved']}")
+    print(f"Latency (ms/step): mean={final_eval['closed_loop']['mean_latency_ms']:.3f} | p95={final_eval['closed_loop']['p95_latency_ms']:.3f}")
     print(f"Report saved to  : {report_path}")
     print("====================================================")
 

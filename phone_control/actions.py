@@ -171,3 +171,21 @@ def action_equal(a: Action | None, b: Action | None) -> bool:
         tb = " ".join((b.text or "").strip().split())
         return ta == tb
     return True
+
+
+def resolve_action_index(action: Action, elements) -> Action:
+    """Snap a TAP/TYPE action's index to its unique matching UI label when mismatched.
+
+    Leaves ambiguous duplicate labels and already-matching indices untouched.
+    """
+    if action.kind not in ("TAP", "TYPE") or not action.label:
+        return action
+    want = action.label.strip().lower()
+    idx = action.target
+    if isinstance(idx, int) and 0 <= idx < len(elements):
+        if elements[idx].label.strip().lower() == want:
+            return action
+    matches = [el for el in elements if el.label.strip().lower() == want]
+    if len(matches) == 1:
+        return Action(kind=action.kind, target=matches[0].index, text=action.text, label=action.label)
+    return action

@@ -73,3 +73,28 @@ def test_parse_grounded_and_compact_actions() -> None:
     assert not action_equal(a_type_g, parse_action('<TYPE> "Ketik pesan" => 2 halo apa kabar'))
     assert format_action_tokens(a_type_g, grounded=True) == '<TYPE> "Ketik pesan" => 1 halo apa kabar'
     assert format_action_tokens(a_type_g, grounded=False) == "<TYPE> 1 halo apa kabar"
+
+
+def test_resolve_action_index_unique_and_ambiguous() -> None:
+    from phone_control.actions import resolve_action_index
+    from phone_control.simulator import UIElement
+
+    els = [
+        UIElement(0, "toggle", "Bluetooth", "off"),
+        UIElement(1, "toggle", "Wi-Fi", "off"),
+        UIElement(2, "btn", "Simpan", ""),
+        UIElement(3, "btn", "Simpan", ""),
+    ]
+    # Mismatched index snaps to unique matching label
+    snapped = resolve_action_index(Action("TAP", 0, label="Wi-Fi"), els)
+    assert snapped == Action("TAP", 1, label="Wi-Fi")
+
+    # Already matching index stays unchanged
+    ok = resolve_action_index(Action("TAP", 1, label="Wi-Fi"), els)
+    assert ok == Action("TAP", 1, label="Wi-Fi")
+
+    # Ambiguous duplicate label stays untouched (keeps model's chosen index)
+    ambig = resolve_action_index(Action("TAP", 2, label="Simpan"), els)
+    assert ambig == Action("TAP", 2, label="Simpan")
+    ambig_oob = resolve_action_index(Action("TAP", 9, label="Simpan"), els)
+    assert ambig_oob == Action("TAP", 9, label="Simpan")
