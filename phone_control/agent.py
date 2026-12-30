@@ -193,6 +193,7 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=8)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--mock-xml", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="Print ADB commands without executing (default behavior)")
     parser.add_argument("--execute", action="store_true", help="Actually execute ADB commands (default is dry-run)")
     parser.add_argument("--no-label-resolve", action="store_true", help="Disable unambiguous label-name index resolution")
     parser.add_argument("--serial", default=None)
